@@ -1,0 +1,123 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: avc-postgres
+    environment:
+      POSTGRES_USER: avc
+      POSTGRES_PASSWORD: avc_secret_password
+      POSTGRES_DB: avc_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U avc -d avc_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: avc-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+
+  # Main Backend API
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: avc-backend
+    environment:
+      DATABASE_URL: postgresql://avc:avc_secret_password@postgres:5432/avc_db
+      REDIS_URL: redis://redis:6379/0
+      VALUATION_SERVICE_URL: http://valuation-service:8001
+      MONITORING_SERVICE_URL: http://monitoring-service:8002
+      SECRET_KEY: your-secret-key-change-in-production
+      DEBUG: "true"
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      valuation-service:
+        condition: service_started
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+
+  # Valuation Engine Service
+  valuation-service:
+    build:
+      context: ./valuation-service
+      dockerfile: Dockerfile
+    container_name: avc-valuation
+    environment:
+      DATABASE_URL: postgresql://avc:avc_secret_password@postgres:5432/avc_db
+      REDIS_URL: redis://redis:6379/0
+      HAGERTY_API_KEY: ${HAGERTY_API_KEY:-demo_key}
+    ports:
+      - "8001:8001"
+    volumes:
+      - ./valuation-service:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    command: uvicorn main:app --host 0.0.0.0 --port 8001 --reload
+
+  # Monitoring & Margin-Call Service
+  monitoring-service:
+    build:
+      context: ./monitoring-service
+      dockerfile: Dockerfile
+    container_name: avc-monitoring
+    environment:
+      DATABASE_URL: postgresql://avc:avc_secret_password@postgres:5432/avc_db
+      REDIS_URL: redis://redis:6379/0
+      VALUATION_SERVICE_URL: http://valuation-service:8001
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+    ports:
+      - "8002:8002"
+    volumes:
+      - ./monitoring-service:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      valuation-service:
+        condition: service_started
+    command: uvicorn main:app --host 0.0.0.0 --port 8002 --reload
+
+  # Frontend React App
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: avc-frontend
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    environment:
+      REACT_APP_API_URL: http://localhost:8000
+      CHOKIDAR_USEPOLLING: "true"
+    depends_on:
+      - backend
+
+volumes:
+  postgres_data:
+  redis_data:
